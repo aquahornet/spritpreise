@@ -1,0 +1,7 @@
+.env
+.vscode/
+__pycache__/
+*.log
+config.php
+google_key.json
+___Wichtig.txt

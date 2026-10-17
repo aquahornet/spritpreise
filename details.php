@@ -64,7 +64,8 @@ $stationNames = [
     'de4ab744-fb65-4998-8666-bbf110e42dcd' => 'ENI (Münchner Str. 121A/1)',
     'e9e805ea-8f6d-4450-9fcb-bacad82e4c7a' => 'ELAN (Münchner Str. 92)',
     '9826b023-5719-48c0-9571-e16641777879' => 'Bavaria Petrol (Grünwalder Weg 42)',
-    '1cf17a0c-0091-4ea4-a12d-3ccf944c1947' => 'Bavaria Petrol (Unterhachinger Str. 28a)'
+    '1cf17a0c-0091-4ea4-a12d-3ccf944c1947' => 'Bavaria Petrol (Unterhachinger Str. 28a)',    
+    '0186b46d-eeba-4a5a-8982-76be5acf8dee' => 'Bavaria Petrol (Eugen-Sänger-Ring 1)'
 ];
 $stationDisplayName = $stationNames[$stationId] ?? $stationId;
 

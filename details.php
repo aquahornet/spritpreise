@@ -370,6 +370,8 @@ $conn->close();
 
     <p style="text-align: center; margin-top: 20px;">
         <a href="index.php">Zurück zur Übersicht</a>
+        &nbsp;&middot;&nbsp;
+        <a href="monthly_stats.php?station=<?php echo urlencode($stationId); ?>#spritpreise">Monatliche Statistiken dieser Station</a>
     </p>
 </div>
 

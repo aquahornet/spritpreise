@@ -218,12 +218,35 @@ if (file_exists($sync_file)) {
             font-weight: bold;
         }
         .station-link:hover { text-decoration: underline; }
+        .nav-actions {
+            display: flex;
+            justify-content: center;
+            margin: -6px 0 18px 0;
+        }
+        .nav-btn {
+            display: inline-block;
+            background-color: #007bff;
+            color: white;
+            text-decoration: none;
+            padding: 9px 16px;
+            border-radius: 6px;
+            font-weight: bold;
+            font-size: 0.92em;
+            box-shadow: 0 2px 5px rgba(0, 123, 255, 0.25);
+            transition: background-color 0.15s ease;
+        }
+        .nav-btn:hover {
+            background-color: #0056b3;
+        }
     </style>
 </head>
 <body>
 
 <div class="container">
     <h1>Aktuelle Spritpreise</h1>
+    <div class="nav-actions">
+        <a href="monthly_stats.php" class="nav-btn">Monatliche Statistiken anzeigen &rarr;</a>
+    </div>
     
     <div class="table-responsive">
         <table>

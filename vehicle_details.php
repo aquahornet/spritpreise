@@ -113,9 +113,16 @@ $display_entries = array_reverse($entries);
         .container { max-width: 950px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
         h1 { text-align: center; color: #333; margin-bottom: 20px; }
         
+        .top-links {
+            display: flex;
+            flex-wrap: wrap;
+            justify-content: space-between;
+            align-items: center;
+            gap: 10px;
+            margin-bottom: 20px;
+        }
         .back-link {
             display: inline-block;
-            margin-bottom: 20px;
             color: #28a745;
             text-decoration: none;
             font-weight: bold;
@@ -230,7 +237,10 @@ $display_entries = array_reverse($entries);
 <body>
 
 <div class="container">
-    <a href="index.php" class="back-link">&larr; Zurück zur Übersicht</a>
+    <div class="top-links">
+        <a href="index.php" class="back-link">&larr; Zurück zur Übersicht</a>
+        <a href="monthly_stats.php?vehicle=<?php echo urlencode($vehicle_name); ?>#fahrzeuge" class="back-link">Monatliche Statistiken &rarr;</a>
+    </div>
     
     <h1>Tankverlauf: <?php echo htmlspecialchars($vehicle_name); ?></h1>
     

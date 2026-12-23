@@ -1,19 +1,60 @@
 <?php
+/*
+===============================================================================
+  DATEI: details.php (Detailansicht einer einzelnen Tankstelle)
+===============================================================================
+  Zweck:
+    Zeigt für eine per URL-Parameter übergebene Tankstelle (?id=<station_id>)
+    den Preisverlauf der letzten 24 Stunden, Durchschnitts- und Rekordpreise
+    sowie historische Empfehlungen (beste Uhrzeit & bester Wochentag).
+
+  Aufrufbeispiel:
+    details.php?id=de4ab744-fb65-4998-8666-bbf110e42dcd
+
+  Verwendete Dateien & Datenbank-Tabellen:
+    - .env             : Zugangsdaten für die MySQL-Datenbank
+    - Tabelle `preise` : Historische Preisdaten der Tankstellen
+
+  Externe Bibliotheken:
+    - Chart.js (per CDN eingebunden) für Linien- und Balkendiagramme
+
+  Aufbau dieser Datei:
+    1. Eingabeprüfung (URL-Parameter `id`)
+    2. .env-Konfiguration & Datenbankverbindung
+    3. Hilfsfunktionen & Tankstellen-Mapping
+    4. Datenabfrage: Preisverlauf der letzten 24 Stunden
+    5. Datenabfrage: Historischer Durchschnitt nach Uhrzeit (0-23 Uhr)
+    6. Datenabfrage: Historischer Durchschnitt nach Wochentag (Mo-So)
+    7. Datenabfrage: Zeitraum-Durchschnitte (7/30 Tage/Gesamt) & Allzeit-Rekorde
+    8. HTML-Kopfbereich & CSS-Styling
+    9. HTML-Ausgabe (Diagramme, Statistik-Tabellen & Empfehlungen)
+   10. JavaScript: Chart.js-Diagramme initialisieren
+===============================================================================
+*/
+
+// ----------------------------------------------------------------------------
+// 1. FEHLERANZEIGE & URL-PARAMETER PRÜFEN
+// ----------------------------------------------------------------------------
+
 ini_set('display_errors', 1);
 ini_set('display_startup_errors', 1);
 error_reporting(E_ALL);
 
-// --- VALIDATE INPUT ---
+// Ohne den Parameter ?id=... weiß diese Seite nicht, welche Tankstelle gemeint ist.
 if (!isset($_GET['id']) || empty($_GET['id'])) {
     die("Fehler: Keine Tankstellen-ID angegeben.");
 }
 $stationId = $_GET['id'];
 
-// --- .env DATEI LADEN ---
+// ----------------------------------------------------------------------------
+// 2. .env-DATEI LADEN & DATENBANKVERBINDUNG EINRICHTEN
+// ----------------------------------------------------------------------------
+
+// Liest die .env-Datei Zeile für Zeile ein und speichert SCHLUESSEL=WERT in $_ENV / putenv()
 if (file_exists(__DIR__ . '/.env')) {
     foreach (file(__DIR__ . '/.env', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
         $line = trim($line);
-        if ($line === '' || strpos($line, '#') === 0) continue;
+        if ($line === '' || strpos($line, '#') === 0) continue; // Leerzeilen & Kommentare überspringen
         $pos = strpos($line, '=');
         if ($pos !== false) {
             $name = trim(substr($line, 0, $pos));
@@ -25,6 +66,7 @@ if (file_exists(__DIR__ . '/.env')) {
 }
 date_default_timezone_set('Europe/Berlin');
 
+// Datenbank-Zugangsdaten aus den geladenen Umgebungsvariablen beziehen
 $db_host = $_ENV['DB_HOST'] ?? getenv('DB_HOST') ?: 'localhost';
 $db_user = $_ENV['DB_USER'] ?? getenv('DB_USER') ?: null;
 $db_pass = $_ENV['DB_PASS'] ?? getenv('DB_PASS') ?: null;
@@ -38,9 +80,19 @@ $conn = new mysqli($db_host, $db_user, $db_pass, $db_name);
 if ($conn->connect_error) {
     die("Verbindung fehlgeschlagen: " . $conn->connect_error);
 }
+// MySQL-Zeitzone an PHP angleichen (z.B. '+01:00' / '+02:00')
 $conn->query("SET time_zone = '" . date('P') . "'");
 
-// --- HILFSFUNKTIONEN ---
+// ----------------------------------------------------------------------------
+// 3. HILFSFUNKTIONEN & TANKSTELLEN-MAPPING
+// ----------------------------------------------------------------------------
+
+/**
+ * Ermittelt den historischen Tiefst- (ASC) oder Höchstpreis (DESC) für eine
+ * bestimmte Kraftstoffsorte dieser Tankstelle inkl. Zeitstempel.
+ * Die Whitelist ($allowedFuels / $allowedSorts) verhindert SQL-Injection bei
+ * dynamischen Spalten- und Sortiernamen.
+ */
 function getExtremes($conn, $stationId, $fuel, $sort) {
     $allowedFuels = ['diesel', 'e5', 'e10'];
     $allowedSorts = ['ASC', 'DESC'];
@@ -55,11 +107,13 @@ function getExtremes($conn, $stationId, $fuel, $sort) {
     return $res;
 }
 
+// Formatiert einen Preis mit 3 Nachkommastellen im deutschen Format (oder '-' bei null)
 function fmtP($val) { return $val !== null ? number_format((float)$val, 3, ',', '.') . ' €' : '-'; }
+
+// Formatiert einen DB-Zeitstempel als deutsches Datum mit Uhrzeit (TT.MM.JJJJ HH:MM)
 function fmtD($dateStr) { return $dateStr ? date("d.m.Y H:i", strtotime($dateStr)) : '-'; }
 
-// --- MAPPING VON STATION-ID ZU NAME (wie in index.php) ---
-// In einer größeren Anwendung würde man dies in eine Konfigurationsdatei auslagern.
+// Zuordnung von Tankerkönig-Station-ID zu Klartextname (wie in index.php)
 $stationNames = [
     'de4ab744-fb65-4998-8666-bbf110e42dcd' => 'ENI (Münchner Str. 121A/1)',
     'e9e805ea-8f6d-4450-9fcb-bacad82e4c7a' => 'ELAN (Münchner Str. 92)',
@@ -69,7 +123,11 @@ $stationNames = [
 ];
 $stationDisplayName = $stationNames[$stationId] ?? $stationId;
 
-// --- DATEN FÜR DIAGRAMM ABFRAGEN (letzte 24 Stunden) ---
+// ----------------------------------------------------------------------------
+// 4. DATEN FÜR DAS 24-STUNDEN-DIAGRAMM ABFRAGEN
+// ----------------------------------------------------------------------------
+
+// Alle Messpunkte der letzten 24 Stunden chronologisch (älteste zuerst) laden
 $stmt = $conn->prepare("
     SELECT timestamp, diesel, e5, e10 
     FROM preise 
@@ -80,13 +138,15 @@ $stmt->bind_param("s", $stationId);
 $stmt->execute();
 $result = $stmt->get_result();
 
+// Arrays für die X-Achse (Uhrzeiten) und die drei Preislinien im Diagramm
 $labels = [];
 $dieselPrices = [];
 $e5Prices = [];
 $e10Prices = [];
 
-// --- LETZTE BEKANNTE PREISE VOR DEN 24 STUNDEN LADEN ---
-// Damit das Diagramm nachts nicht leer startet, holen wir den letzten gültigen Preis vor dem 24h-Fenster.
+// Letzten gültigen Preis VOR dem 24h-Fenster laden:
+// Wenn die Tankstelle zu Beginn der 24h-Spanne (z.B. nachts) geschlossen war,
+// enthalten die ersten Einträge NULL. Mit diesem Startwert bleibt die Linie durchgehend.
 $stmtLast = $conn->prepare("
     SELECT diesel, e5, e10 
     FROM preise 
@@ -104,10 +164,10 @@ $lastE10 = $resLast ? $resLast['e10'] : null;
 
 if ($result->num_rows > 0) {
     while ($row = $result->fetch_assoc()) {
-        // Format timestamp for display in the chart
+        // Uhrzeit als Beschriftung für die X-Achse (z.B. "14:30")
         $labels[] = date("H:i", strtotime($row['timestamp']));
         
-        // Wenn die Tankstelle geschlossen ist (null), verwenden wir den letzten bekannten Preis weiter
+        // Ist ein neuer Preis vorhanden, diesen übernehmen – sonst den letzten bekannten Preis fortschreiben
         if ($row['diesel'] !== null) $lastDiesel = $row['diesel'];
         if ($row['e5'] !== null) $lastE5 = $row['e5'];
         if ($row['e10'] !== null) $lastE10 = $row['e10'];
@@ -118,12 +178,17 @@ if ($result->num_rows > 0) {
     }
 }
 
-// --- DATEN FÜR BESTE TANKZEIT ABFRAGEN (Historischer Durchschnitt je Stunde) ---
+// ----------------------------------------------------------------------------
+// 5. HISTORISCHER DURCHSCHNITT JE UHRZEIT (00:00 - 23:00)
+// ----------------------------------------------------------------------------
+
+// Alle 24 Stunden mit null vorbelegen, damit fehlende Nachtstunden trotzdem auf der X-Achse erscheinen
 $avgDieselPrices = array_fill(0, 24, null);
 $avgE5Prices = array_fill(0, 24, null);
 $avgE10Prices = array_fill(0, 24, null);
 $hourLabels = array_map(function($h) { return sprintf("%02d:00", $h); }, range(0, 23));
 
+// Gruppiert alle offenen Messwerte nach Stunde des Tages und bildet den Durchschnittspreis
 $stmtStats = $conn->prepare("
     SELECT HOUR(timestamp) as h, AVG(diesel) as avg_d, AVG(e5) as avg_e5, AVG(e10) as avg_e10
     FROM preise 
@@ -144,7 +209,11 @@ while ($row = $resStats->fetch_assoc()) {
 
 $stmtStats->close();
 
-// --- DATEN FÜR BESTEN WOCHENTAG ABFRAGEN (Historischer Durchschnitt je Tag) ---
+// ----------------------------------------------------------------------------
+// 6. HISTORISCHER DURCHSCHNITT JE WOCHENTAG (MONTAG - SONNTAG)
+// ----------------------------------------------------------------------------
+
+// MySQL WEEKDAY() liefert 0 = Montag bis 6 = Sonntag – passt exakt zum Index von $dayLabels
 $avgDieselDays = array_fill(0, 7, null);
 $avgE5Days = array_fill(0, 7, null);
 $avgE10Days = array_fill(0, 7, null);
@@ -169,7 +238,7 @@ while ($row = $resDays->fetch_assoc()) {
 }
 $stmtDays->close();
 
-// -- BERECHNE DIE ABSOLUTEN HIGHLIGHTS (Basierend auf Diesel als Hauptindikator) --
+// Günstigste Stunde und günstigsten Wochentag anhand des durchschnittlichen Dieselpreises bestimmen
 $bestHour = null;
 $bestDay = null;
 
@@ -179,7 +248,12 @@ if (!empty($validDieselHours)) $bestHour = array_search(min($validDieselHours), 
 $validDieselDays = array_filter($avgDieselDays, function($v) { return $v !== null; });
 if (!empty($validDieselDays)) $bestDay = array_search(min($validDieselDays), $avgDieselDays);
 
-// --- NEUE STATISTIKEN ABFRAGEN ---
+// ----------------------------------------------------------------------------
+// 7. ZEITRAUM-DURCHSCHNITTE (7 / 30 TAGE / GESAMT) & ALLZEIT-REKORDE
+// ----------------------------------------------------------------------------
+
+// Mit CASE WHEN lassen sich 7-Tage-, 30-Tage- und Gesamtdurchschnitt in einer einzigen
+// SQL-Abfrage berechnen (NULL-Werte werden von AVG() automatisch ignoriert).
 $stmtAvgs = $conn->prepare("
     SELECT 
         AVG(diesel) as avg_all_d, AVG(e5) as avg_all_e5, AVG(e10) as avg_all_e10,
@@ -197,6 +271,7 @@ $stmtAvgs->execute();
 $avgs = $stmtAvgs->get_result()->fetch_assoc();
 $stmtAvgs->close();
 
+// Allzeit-Tiefst- und Höchstpreise je Kraftstoffsorte über die Hilfsfunktion laden
 $minD = getExtremes($conn, $stationId, 'diesel', 'ASC');
 $maxD = getExtremes($conn, $stationId, 'diesel', 'DESC');
 $minE5 = getExtremes($conn, $stationId, 'e5', 'ASC');
@@ -204,6 +279,7 @@ $maxE5 = getExtremes($conn, $stationId, 'e5', 'DESC');
 $minE10 = getExtremes($conn, $stationId, 'e10', 'ASC');
 $maxE10 = getExtremes($conn, $stationId, 'e10', 'DESC');
 
+// Offenes Statement und Datenbankverbindung schließen (ab hier erfolgt nur noch Ausgabe)
 $stmt->close();
 $conn->close();
 ?>
@@ -214,21 +290,33 @@ $conn->close();
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Preisentwicklung für <?php echo htmlspecialchars($stationDisplayName); ?></title>
-    <!-- Chart.js from CDN -->
+
+    <!-- Chart.js Bibliothek für interaktive Diagramme im Browser -->
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+
+    <!-- ================================================================== -->
+    <!-- 8. CSS-STYLING                                                     -->
+    <!-- ================================================================== -->
     <style>
+        /* Grundlayout & zentrierte Karte */
         body { font-family: sans-serif; background-color: #f4f4f9; padding: 20px; }
         .container { max-width: 900px; margin: auto; background: white; padding: 20px; border-radius: 8px; box-shadow: 0 2px 10px rgba(0,0,0,0.1); }
         h1, h2 { text-align: center; color: #333; }
         h2 { font-weight: normal; margin-top: -10px; }
         a { color: #007bff; text-decoration: none; }
         a:hover { text-decoration: underline; }
+
+        /* Abstand unterhalb jedes Diagramm-Blocks */
         .chart-wrapper { margin-bottom: 40px; }
+
+        /* Grüne Highlight-Karten für "Beste Uhrzeit" und "Bester Wochentag" */
         .highlight-container { display: flex; flex-wrap: wrap; gap: 20px; justify-content: center; margin-bottom: 30px; }
         .highlight-card { background: #e8f5e9; border: 1px solid #c8e6c9; padding: 20px; border-radius: 8px; text-align: center; flex: 1; min-width: 200px; max-width: 300px; box-shadow: 0 4px 6px rgba(0,0,0,0.05); }
         .highlight-card h3 { margin: 0 0 10px 0; font-size: 1.2em; color: #2e7d32; }
         .highlight-card .value { font-size: 2.2em; font-weight: bold; color: #1b5e20; margin-bottom: 5px; }
         .highlight-card .subtext { font-size: 0.85em; color: #4caf50; }
+
+        /* Statistik-Tabellen für Durchschnittspreise und Rekorde */
         h3 { color: #555; margin-bottom: 10px; }
         table.stats-table { width: 100%; border-collapse: collapse; margin-bottom: 30px; }
         table.stats-table th, table.stats-table td { padding: 12px; border-bottom: 1px solid #ddd; text-align: left; }
@@ -239,10 +327,14 @@ $conn->close();
 </head>
 <body>
 
+<!-- ====================================================================== -->
+<!-- 9. HTML-AUSGABE                                                        -->
+<!-- ====================================================================== -->
 <div class="container">
     <h1>Preisentwicklung der letzten 24h</h1>
     <h2><?php echo htmlspecialchars($stationDisplayName); ?></h2>
     
+    <!-- 9.1 Liniendiagramm: Letzte 24 Stunden -->
     <div class="chart-wrapper">
         <?php if (count($labels) > 1): ?>
             <canvas id="priceChart"></canvas>
@@ -253,6 +345,7 @@ $conn->close();
 
     <hr style="border: 0; border-top: 1px solid #ddd; margin: 30px 0;">
 
+    <!-- 9.2 Tabellen: Durchschnittspreise & Allzeit-Extremwerte -->
     <h1>Statistiken & Rekorde</h1>
     
     <h3>Durchschnittspreise</h3>
@@ -337,6 +430,7 @@ $conn->close();
 
     <hr style="border: 0; border-top: 1px solid #ddd; margin: 30px 0;">
 
+    <!-- 9.3 Historische Empfehlungen (Highlight-Karten + Stunden-/Wochentags-Diagramme) -->
     <h1>Historische Empfehlungen</h1>
     
     <?php if ($bestHour !== null || $bestDay !== null): ?>
@@ -368,6 +462,7 @@ $conn->close();
         <canvas id="bestDayChart"></canvas>
     </div>
 
+    <!-- Navigation zurück zur Übersicht oder direkt in die Monatsstatistik dieser Station -->
     <p style="text-align: center; margin-top: 20px;">
         <a href="index.php">Zurück zur Übersicht</a>
         &nbsp;&middot;&nbsp;
@@ -375,8 +470,14 @@ $conn->close();
     </p>
 </div>
 
+<!-- ====================================================================== -->
+<!-- 10. JAVASCRIPT: CHART.JS-DIAGRAMME INITIALISIEREN                      -->
+<!-- ====================================================================== -->
 <script>
-    // Only run script if there is data to display
+    // ------------------------------------------------------------------------
+    // 10.1 Liniendiagramm: Preisentwicklung der letzten 24 Stunden
+    // ------------------------------------------------------------------------
+    // PHP übergibt die Arrays per json_encode() direkt als gültiges JavaScript.
     if (<?php echo json_encode(count($labels) > 1); ?>) {
         const ctx = document.getElementById('priceChart').getContext('2d');
         const priceChart = new Chart(ctx, {
@@ -389,7 +490,7 @@ $conn->close();
                         data: <?php echo json_encode($dieselPrices); ?>,
                         borderColor: 'rgba(255, 99, 132, 1)',
                         tension: 0.1,
-                        spanGaps: true // Connects points over null values
+                        spanGaps: true // Verbindet Datenpunkte auch über einzelne null-Lücken hinweg
                     },
                     {
                         label: 'E5',
@@ -411,9 +512,9 @@ $conn->close();
                 responsive: true,
                 scales: {
                     y: {
-                        beginAtZero: false, // Don't start y-axis at 0
+                        beginAtZero: false, // Y-Achse startet nahe am Preisniveau statt bei 0 €
                         ticks: {
-                            // Format y-axis labels as currency
+                            // Achsenwerte als Euro-Betrag im deutschen Format anzeigen
                             callback: function(value) {
                                 return new Intl.NumberFormat('de-DE', { style: 'currency', currency: 'EUR' }).format(value);
                             }
@@ -438,7 +539,9 @@ $conn->close();
         });
     }
 
-    // Helper function to highlight the lowest value in a dataset
+    // ------------------------------------------------------------------------
+    // Hilfsfunktion: Färbt den jeweils günstigsten Balken grün ein
+    // ------------------------------------------------------------------------
     function getHighlightColors(data, defaultColor) {
         const validData = data.filter(v => v !== null);
         if(validData.length === 0) return data.map(() => defaultColor);
@@ -446,12 +549,14 @@ $conn->close();
         return data.map(v => v === minVal ? 'rgba(76, 175, 80, 0.8)' : defaultColor);
     }
 
-    // Chart for the best time to refuel (Historical Averages)
+    // ------------------------------------------------------------------------
+    // 10.2 Balkendiagramm: Durchschnittspreis je Uhrzeit (00:00 - 23:00)
+    // ------------------------------------------------------------------------
     const hasHistoryData = <?php echo json_encode(count(array_filter($avgDieselPrices)) > 0); ?>;
     if (hasHistoryData) {
         const ctxBestTime = document.getElementById('bestTimeChart').getContext('2d');
         const bestTimeChart = new Chart(ctxBestTime, {
-            type: 'bar', // Balkendiagramm eignet sich gut für durchschnittliche Stunden
+            type: 'bar',
             data: {
                 labels: <?php echo json_encode($hourLabels); ?>,
                 datasets: [
@@ -510,7 +615,9 @@ $conn->close();
         document.getElementById('bestTimeChart').outerHTML = '<p style="text-align: center;">Noch nicht genug historische Daten für einen Durchschnitt vorhanden.</p>';
     }
 
-    // Chart for the best day to refuel (Historical Averages)
+    // ------------------------------------------------------------------------
+    // 10.3 Balkendiagramm: Durchschnittspreis je Wochentag (Montag - Sonntag)
+    // ------------------------------------------------------------------------
     const hasDayData = <?php echo json_encode(count(array_filter($avgDieselDays)) > 0); ?>;
     if (hasDayData) {
         const ctxBestDay = document.getElementById('bestDayChart').getContext('2d');
@@ -554,7 +661,6 @@ $conn->close();
                         }
                     }
                 }
-                // Tooltips omitted for brevity, it inherits defaults
             }
         });
     } else {

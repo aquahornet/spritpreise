@@ -1,14 +1,55 @@
 <?php
+/*
+===============================================================================
+  DATEI: monthly_stats.php (Monatliche Statistiken: Spritpreise & Fahrzeuge)
+===============================================================================
+  Zweck:
+    Zeigt den monatlichen Verlauf für beide Datenbereiche des Projekts:
+      1. Spritpreise (Ø / Min / Max für Diesel, E5, E10 pro Monat)
+      2. Fahrzeug- & Tankdaten (Kosten, Liter, Strecke, Ø Preis/l, Ø Verbrauch)
+    Alle Auswertungen lassen sich über GET-Filter nach Jahr, Tankstelle und
+    Fahrzeug eingrenzen.
+
+  Optionale URL-Parameter:
+    - ?year=2026 | all        : Zeitraum-Filter (Standard: aktuelles/neuestes Jahr)
+    - ?station=<station_id>   : Filtert die Spritpreis-Auswertung auf eine Station
+    - ?vehicle=<fahrzeugname> : Filtert die Tankdaten auf ein einzelnes Fahrzeug
+
+  Verwendete Dateien & Datenbank-Tabellen:
+    - .env                : Zugangsdaten für die MySQL-Datenbank
+    - Tabelle `preise`    : Historische Tankerkönig-Preisdaten
+    - Tabelle `tankdaten` : Importierte Fuelio-Tankbelege
+    - last_sync.txt       : Zeitstempel des letzten Fuelio-Imports
+
+  Externe Bibliotheken:
+    - Chart.js (per CDN) für Linien-, Balken- und Kombi-Diagramme
+
+  Aufbau dieser Datei:
+    1. Fehleranzeige, .env-Konfiguration & Datenbankverbindung
+    2. Tankstellen-Mapping & Hilfsfunktionen (Formatierung & Escaping)
+    3. Tabellen-Prüfung, Filteroptionen laden & GET-Parameter validieren
+    4. Datenabfrage Bereich 1: Monatliche & gesamte Spritpreise
+    5. Datenabfrage Bereich 2: Monatliche Fahrzeug- & Tankstatistiken
+    6. Daten für Chart.js & Tabellen aufbereiten
+    7. HTML-Kopfbereich & CSS-Styling
+    8. HTML-Ausgabe (Filterleiste, Spritpreise, Fahrzeuge)
+    9. JavaScript (Chart.js-Diagramme & Tabellensortierung)
+===============================================================================
+*/
+
+// ----------------------------------------------------------------------------
+// 1. FEHLERANZEIGE, .env-DATEI & DATENBANKVERBINDUNG
+// ----------------------------------------------------------------------------
 
 ini_set('display_errors', 1);
 ini_set('display_startup_errors', 1);
 error_reporting(E_ALL);
 
-// --- .env DATEI LADEN ---
+// Liest die .env-Datei Zeile für Zeile ein und speichert SCHLUESSEL=WERT in $_ENV / putenv()
 if (file_exists(__DIR__ . '/.env')) {
     foreach (file(__DIR__ . '/.env', FILE_IGNORE_NEW_LINES | FILE_SKIP_EMPTY_LINES) as $line) {
         $line = trim($line);
-        if ($line === '' || strpos($line, '#') === 0) continue;
+        if ($line === '' || strpos($line, '#') === 0) continue; // Leerzeilen & Kommentare überspringen
         $pos = strpos($line, '=');
         if ($pos !== false) {
             $name = trim(substr($line, 0, $pos));
@@ -33,9 +74,14 @@ $conn = new mysqli($db_host, $db_user, $db_pass, $db_name);
 if ($conn->connect_error) {
     die("Verbindung fehlgeschlagen: " . $conn->connect_error);
 }
+// MySQL-Zeitzone an PHP angleichen (z.B. '+01:00' / '+02:00')
 $conn->query("SET time_zone = '" . date('P') . "'");
 
-// --- MAPPING VON STATION-ID ZU NAME (wie in index.php) ---
+// ----------------------------------------------------------------------------
+// 2. TANKSTELLEN-MAPPING & HILFSFUNKTIONEN
+// ----------------------------------------------------------------------------
+
+// Zuordnung von Tankerkönig-Station-ID zu lesbarem Namen (identisch zu index.php)
 $stationNames = [
     'de4ab744-fb65-4998-8666-bbf110e42dcd' => 'ENI (Münchner Str. 121A/1, Unterhaching)',
     'e9e805ea-8f6d-4450-9fcb-bacad82e4c7a' => 'ELAN (Münchner Str. 92, Unterhaching)',
@@ -44,15 +90,17 @@ $stationNames = [
     '0186b46d-eeba-4a5a-8982-76be5acf8dee' => 'Bavaria Petrol (Eugen-Sänger-Ring 1, Brunnthal)'
 ];
 
-// --- HILFSFUNKTIONEN ---
+// Formatiert einen Spritpreis mit 3 Nachkommastellen (z.B. "1,629 €") oder '-' bei null
 function fmtPrice($val) {
     return $val !== null ? number_format((float)$val, 3, ',', '.') . ' €' : '-';
 }
 
+// Formatiert einen Euro-Betrag mit 2 Nachkommastellen (z.B. "89,50 €") oder '-' bei null
 function fmtEuro($val) {
     return $val !== null ? number_format((float)$val, 2, ',', '.') . ' €' : '-';
 }
 
+// Wandelt "2026-06" in den vollen deutschen Monatsnamen um (z.B. "Juni 2026" oder "Juni")
 function fmtMonthFull($ym, $includeYear = true) {
     static $months = [
         1 => 'Januar', 2 => 'Februar', 3 => 'März', 4 => 'April',
@@ -67,6 +115,7 @@ function fmtMonthFull($ym, $includeYear = true) {
     return $includeYear ? ($name . ' ' . $year) : $name;
 }
 
+// Wandelt "2026-06" in ein kurzes Diagramm-Label um (z.B. "Jun 26" oder "Jun")
 function fmtMonthShort($ym, $includeYear = true) {
     static $months = [
         1 => 'Jan', 2 => 'Feb', 3 => 'Mär', 4 => 'Apr',
@@ -81,11 +130,16 @@ function fmtMonthShort($ym, $includeYear = true) {
     return $includeYear ? ($name . ' ' . substr($year, 2)) : $name;
 }
 
+// Kurzform für sicheres HTML-Escaping (schützt vor XSS bei Textausgaben)
 function e($str) {
     return htmlspecialchars((string)$str, ENT_QUOTES, 'UTF-8');
 }
 
-// --- PRÜFEN WELCHE TABELLEN EXISTIEREN ---
+// ----------------------------------------------------------------------------
+// 3. TABELLEN PRÜFEN, FILTEROPTIONEN LADEN & GET-PARAMETER VALIDIEREN
+// ----------------------------------------------------------------------------
+
+// Prüfen, ob beide Tabellen existieren – falls eine noch fehlt, bleibt die Seite funktionsfähig
 $has_preise = false;
 $check_preise = $conn->query("SHOW TABLES LIKE 'preise'");
 if ($check_preise && $check_preise->num_rows > 0) {
@@ -98,7 +152,7 @@ if ($check_tankdaten && $check_tankdaten->num_rows > 0) {
     $has_tankdaten = true;
 }
 
-// --- FILTEROPTIONEN LADEN ---
+// Alle verfügbaren Jahre (aus beiden Tabellen kombiniert), Stationen und Fahrzeuge sammeln
 $available_years_map = [];
 $available_stations = [];
 $available_vehicles = [];
@@ -136,7 +190,8 @@ if ($has_tankdaten) {
 $available_years = array_keys($available_years_map);
 rsort($available_years);
 
-// --- FILTERPARAMETER VALIDIEREN ---
+// Filterparameter aus der URL (?year=..., ?station=..., ?vehicle=...) prüfen.
+// Ungültige Werte fallen sicher auf die Standardauswahl zurück.
 $current_year = (int)date('Y');
 $default_year = in_array($current_year, $available_years, true)
     ? (string)$current_year
@@ -169,7 +224,11 @@ if (isset($_GET['vehicle']) && $_GET['vehicle'] !== '' && $_GET['vehicle'] !== '
 $include_year_in_chart = ($selected_year === 'all');
 $is_filtered_custom = ($selected_year !== $default_year || $selected_station !== 'all' || $selected_vehicle !== 'all');
 
-// --- 1. MONATLICHE SPRITPREISE ABFRAGEN ---
+// ----------------------------------------------------------------------------
+// 4. DATENABFRAGE BEREICH 1: MONATLICHE SPRITPREISE
+// ----------------------------------------------------------------------------
+// Gruppiert alle Messungen geöffneter Stationen (isOpen = 1) nach 'JJJJ-MM'
+// und berechnet je Monat Durchschnitt, Minimum und Maximum für Diesel, E5 und E10.
 $price_months = [];
 $price_overall = [
     'avg_diesel' => null, 'min_diesel' => null, 'max_diesel' => null,
@@ -286,8 +345,13 @@ if ($has_preise) {
     }
 }
 
-// --- 2. MONATLICHE FAHRZEUG- & TANKSTATISTIKEN ABFRAGEN ---
-// Alle Einträge nach Fahrzeug & km_stand laden, damit die Distanz auch über Jahres-/Monatsgrenzen exakt bleibt.
+// ----------------------------------------------------------------------------
+// 5. DATENABFRAGE BEREICH 2: MONATLICHE FAHRZEUG- & TANKSTATISTIKEN
+// ----------------------------------------------------------------------------
+// Wichtig: Wir laden bewusst ALLE Tankvorgänge (ohne Jahresfilter im SQL),
+// sortiert nach Fahrzeug und Kilometerstand. So ist beim ersten Tanken im Januar
+// der vorherige Kilometerstand aus dem Dezember bekannt und Strecke/Verbrauch
+// bleiben auch über Jahresgrenzen hinweg exakt. Gefiltert wird erst beim Summieren.
 $tank_months = [];
 $vehicle_breakdown = [];
 $vehicles_in_period = [];
@@ -416,8 +480,13 @@ if (file_exists($sync_file)) {
 
 $conn->close();
 
-// --- CHART.JS DATEN AUFBEREITEN ---
-// 1) Spritpreise
+// ----------------------------------------------------------------------------
+// 6. DATEN FÜR CHART.JS & TABELLEN AUFBEREITEN
+// ----------------------------------------------------------------------------
+// Diagramme laufen chronologisch von links (ältester Monat) nach rechts (neuester).
+// Tabellen werden anschließend umgedreht, sodass der aktuellste Monat ganz oben steht.
+
+// 6.1 Spritpreise (Arrays für X-Achse, Linien & Tooltip-Zusatzdaten Min/Max)
 $price_chart_labels = [];
 $price_chart_diesel = [];
 $price_chart_e5 = [];
@@ -438,7 +507,7 @@ foreach ($price_months as $ym => $m) {
     ];
 }
 
-// 2) Fahrzeugdaten
+// 6.2 Fahrzeugdaten (Kosten, Liter, Strecke, Verbrauch + ggf. Stapel je Fahrzeug)
 $tank_chart_labels = [];
 $tank_chart_titles = [];
 $tank_chart_cost = [];
@@ -488,6 +557,9 @@ $json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>Monatliche Statistiken – Spritpreise & Fahrzeuge</title>
     <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+    <!-- ================================================================== -->
+    <!-- 7. CSS-STYLING (Layout, Filter, KPI-Karten, Diagramme, Tabellen)   -->
+    <!-- ================================================================== -->
     <style>
         * { box-sizing: border-box; }
         body {
@@ -836,6 +908,9 @@ $json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
 </head>
 <body>
 
+<!-- ====================================================================== -->
+<!-- 8. HTML-AUSGABE                                                        -->
+<!-- ====================================================================== -->
 <div class="container">
     <div class="top-bar">
         <a href="index.php" class="back-link">&larr; Zurück zur Übersicht</a>
@@ -1205,7 +1280,11 @@ $json_flags = JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT;
     </div>
 </div>
 
+<!-- ====================================================================== -->
+<!-- 9. JAVASCRIPT: CHART.JS-DIAGRAMME & CLIENTSEITIGE TABELLENSORTIERUNG   -->
+<!-- ====================================================================== -->
 <script>
+// Zahlen- und Währungsformatierer im deutschen Format (Komma als Dezimaltrennzeichen)
 const formatEur3 = (val) => new Intl.NumberFormat('de-DE', {
     style: 'currency', currency: 'EUR', minimumFractionDigits: 3, maximumFractionDigits: 3
 }).format(val);
@@ -1218,7 +1297,9 @@ const formatNum = (val, decimals = 1) => new Intl.NumberFormat('de-DE', {
     minimumFractionDigits: decimals, maximumFractionDigits: decimals
 }).format(val);
 
-// --- 1. CHART: MONATLICHE SPRITPREISE ---
+// ----------------------------------------------------------------------------
+// 9.1 Liniendiagramm: Monatliche Durchschnittspreise (Diesel, E5, E10)
+// ----------------------------------------------------------------------------
 const priceLabels = <?php echo json_encode($price_chart_labels, $json_flags); ?>;
 const priceMeta = <?php echo json_encode($price_chart_meta, $json_flags); ?>;
 
@@ -1302,7 +1383,11 @@ if (priceLabels.length > 0 && document.getElementById('monthlyPriceChart')) {
     });
 }
 
-// --- 2. CHARTS: MONATLICHE FAHRZEUGDATEN ---
+// ----------------------------------------------------------------------------
+// 9.2 Kombi-Diagramme: Monatliche Tankkosten/Menge & Strecke/Verbrauch
+// ----------------------------------------------------------------------------
+// Linke Y-Achse = Balken (Kosten bzw. Strecke), rechte Y-Achse = Linie (Liter bzw. Verbrauch).
+// Bei "Alle Fahrzeuge" mit >1 Fahrzeug werden die Kosten-Balken pro Fahrzeug gestapelt.
 const tankLabels = <?php echo json_encode($tank_chart_labels, $json_flags); ?>;
 const tankTitles = <?php echo json_encode($tank_chart_titles, $json_flags); ?>;
 const useStackedVehicles = <?php echo json_encode($use_stacked_vehicles, $json_flags); ?>;
@@ -1474,7 +1559,11 @@ if (tankLabels.length > 0 && document.getElementById('monthlyConsumptionChart'))
     });
 }
 
-// --- TABELLEN-SORTIERUNG (nur tbody, tfoot bleibt unten) ---
+// ----------------------------------------------------------------------------
+// 9.3 Clientseitige Tabellensortierung (sortiert nur <tbody>, <tfoot> bleibt fix)
+// ----------------------------------------------------------------------------
+// Jede Zelle trägt ein rohes `data-sort-value`-Attribut (z.B. "2026-12" oder 1.629),
+// sodass ohne aufwändiges Text-Parsing exakt nach Datum oder Zahl sortiert werden kann.
 document.addEventListener('DOMContentLoaded', () => {
     document.querySelectorAll('table.sortable-table').forEach((table) => {
         const headers = table.querySelectorAll('thead th.sortable');
